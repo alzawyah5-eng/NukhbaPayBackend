@@ -58,6 +58,10 @@ export async function readProviderText(response: Response, signal: AbortSignal, 
 
 export async function readCatalogueJson(response: Response, signal: AbortSignal, fields: ReadonlySet<string>, invalid: () => Error): Promise<unknown> {
   const payload = await readProviderText(response, signal, 'application/json', invalid);
+  return parseExactProviderJson(payload,fields,invalid);
+}
+
+export function parseExactProviderJson(payload: string, fields: ReadonlySet<string>, invalid: () => Error): unknown {
   try {
     return JSON.parse(payload, (key, value: unknown, context?: { source: string }) => fields.has(key) && typeof value === 'number' && context
       ? { [exactNumber]: context.source } : value) as unknown;

@@ -61,10 +61,12 @@ The original `iPay API SDK  v2.0.1.pdf` is the Qore3 API SDK 2017 and SHA-256 `d
 
 | Pack ID | Source operation | Catalogue fields and missing inputs |
 | --- | --- | --- |
-| `IPAY-007` | `FileDownload`, SDK section 7 | `FileType=1` selects product XML. The adapter checks the configured product root, assigned group and response version, then projects product codes, source types, UPCs, denominations and limits. The actual root and XML encoding require an account sample. |
+| `IPAY-007` | `FileDownload`, SDK section 7 | `FileType=1` selects product XML. The UAE UAT binding uses `ProductFile`, child group and version fields, and a literal CDATA wrapper. The decoder checks total categories, unique products, currency and exact denominations. |
 | `IPAY-022` | `PinAvlb` / `pinavlb`, SDK section 18 | The account binding pins the exact selector spelling. The original SDK example confirms `StatusCode=0` and `StatusDescription=Pin is available` for a positive result. Other outcomes remain unconfirmed. |
 
-The provider package exports `@nukhbapay/provider-adapters/ipay`. The HTTPS SOAP 1.1 `Process` transport pins the exact endpoint, action, and request/result namespaces. It rejects redirects, DTD declarations and responses with the wrong wrapper. The SDK also supports `IPAY-006` balance, `IPAY-018` PIN/PINless query by the original reference for an existing provider transaction, and `IPAY-019` version. Mock tests exercise credential escaping, text amounts, file scope and response correlation. Activation still needs the assigned HTTPS WSDL, vendor response examples, and an authorized account. [SDK adapter](../../packages/provider-adapters/src/ipay-sdk.ts) · [SOAP transport](../../packages/provider-adapters/src/ipay-soap.ts)
+The provider package exports `@nukhbapay/provider-adapters/ipay`. The HTTPS SOAP 1.1 `Process` transport pins the exact endpoint, action, and request/result namespaces. It rejects redirects, DTD declarations and responses with the wrong wrapper. The SDK also supports `IPAY-006` balance, `IPAY-018` PIN/PINless query by the original reference for an existing provider transaction, and `IPAY-019` version. Mock tests exercise credential escaping, text amounts, file scope and response correlation. [SDK adapter](../../packages/provider-adapters/src/ipay-sdk.ts) · [SOAP transport](../../packages/provider-adapters/src/ipay-soap.ts)
+
+The UAE UAT terminal passed live version, balance and product file reads. The local import uses the assigned HTTPS endpoint and tenant-bound terminal, then commits a versioned `IPAY_PRODUCT_FILE` scan to `nukhbapay_catalogue`. The UAT file provides denomination values, currency and amount limits. Customer prices and debit terms require separate vendor evidence. [Local import and verification](../runbooks/local-master-catalogue.md#sync-the-ipay-uat-catalogue)
 
 The original manual, PDF pages 9–18 and 41–42, also supports these forms.
 
@@ -80,7 +82,7 @@ The original manual, PDF pages 9–18 and 41–42, also supports these forms.
 
 The backend providing `reserveMutation` must atomically authorize each exact request, reject duplicate money movement, and check the persisted first-step observation before admitting confirmation. A transport or fulfilment-store error yields an unconfirmed outcome. Reconciliation remains a separate operation against the original reference. [Wire contract tests](../../packages/provider-adapters/test/ipay-transactions.test.ts)
 
-The documented families include PINs, fixed and variable top-up, POS activation and bill pay. Before implementing an iPay read, obtain an approved current HTTPS SOAP WSDL and sanitized successful and denied responses or an authenticated product-file feed. Confirm case and selectors, assigned countries and catalogues, currency, precision, actual debit and fees, availability, error handling, rate limits and retry behavior. The separate test-credential PDF was identified by filename.
+The documented families include PINs, fixed and variable top-up, POS activation and bill pay. Qualify each additional operation with the assigned terminal's selectors, sanitized success and failure responses, actual debit and fees, availability, rate limits and retry behavior.
 
 ## Central catalogue boundary
 

@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from 'react';
+import { CatalogueOperationPending, readCatalogueOperation } from '../catalogue-operation.js';
 import { Building2, ChevronDown, Globe, Layers, MapPin, type LucideIcon } from 'lucide-react';
 import { Button, EmptyState, Notice, Pagination, Panel } from '../components/UI';
 import { CataloguePricePreview } from './CataloguePricePreview';
@@ -68,6 +69,7 @@ interface CataloguePageState {
   count:number;
   hasConfiguredServices?:boolean;
   pricingPreviewAvailable?:boolean;
+  canSyncFinxplorCatalogue?:boolean;
   normalizationUnavailable?:boolean;
   cataloguePartial?:boolean;
 }
@@ -127,6 +129,7 @@ function useCatalogue(view: View, enabled: boolean, filters: Readonly<Record<str
             ...('pricingPreviewAvailable' in data&&data.pricingPreviewAvailable===true&&{pricingPreviewAvailable:true}),
             ...('catalogueCoverage' in data && data.catalogueCoverage==='PARTIAL' && {cataloguePartial:true}),
             ...('normalizationStatus' in data&&data.normalizationStatus==='AED_NORMALIZATION_UNAVAILABLE'&&{normalizationUnavailable:true}),
+            ...('canSyncFinxplorCatalogue' in data && data.canSyncFinxplorCatalogue===true && {canSyncFinxplorCatalogue:true}),
             ...(hasConfiguredServices===false&&{hasConfiguredServices})});
         }
       } catch {
@@ -210,6 +213,7 @@ interface Layer1Price {
   sourceCurrency: string;
   convertedAed: string | null;
   rateSource: 'XE' | 'CURRENCY_API' | 'AED_IDENTITY' | null;
+  lastSavedConversion?: { amountAed: string; rateExpiresAt: string } | null;
 }
 
 function Layer1Prices({ row }: { row: CatalogueRow }) {
@@ -226,7 +230,10 @@ function Layer1Prices({ row }: { row: CatalogueRow }) {
       <tbody>{rows.map(price => <tr key={price.sourceKey}>
         <td>{price.basis === 'FACE_MIN' ? 'From ' : price.basis === 'FACE_MAX' ? 'Up to ' : ''}
           {price.sourceAmount} {price.sourceCurrency}</td>
-        <td>{price.convertedAed === null ? 'Awaiting exchange rate' : <>AED {price.convertedAed}
+        <td>{price.convertedAed === null ? (price.lastSavedConversion ? <>
+          AED {price.lastSavedConversion.amountAed}
+          <small>Last saved · rate expired {observedDateTime.format(new Date(price.lastSavedConversion.rateExpiresAt))} Dubai</small>
+        </> : 'Awaiting exchange rate') : <>AED {price.convertedAed}
           {price.rateSource === 'CURRENCY_API' && <small> Currency API</small>}
           {price.rateSource === 'XE' && <small> XE</small>}</>}</td>
       </tr>)}</tbody>
@@ -247,7 +254,8 @@ function DiscoveryCard({row,preview}:{row:CatalogueRow;preview?:()=>void}) {
   const hasFlag=countryCode!==undefined&&/^[a-z]{2}$/.test(countryCode);
   const discoveryOnly=row.reviewReason==='OUTSIDE_PRICED_CATALOGUE_SCOPE';
   const mappingStatus=row.pricingReview?.mappingStatus;
-  const providerAmountUnavailable = row.providerId==='FINXPLOR' &&
+  const ipay = row.providerId==='IPAY';
+  const providerAmountUnavailable = (row.providerId==='FINXPLOR' || ipay) &&
     [row.minAmount,row.maxAmount,...(Array.isArray(row.denominations) ? row.denominations : [])].every(value=>
       typeof value==='string' && /^0(?:\.0+)?$/.test(value));
   const sellingPrice=typeof row.sellingPricePreview==='string'&&/^(?:0|[1-9][0-9]{0,6})\.[0-9]{2}$/.test(row.sellingPricePreview)
@@ -283,10 +291,11 @@ function DiscoveryCard({row,preview}:{row:CatalogueRow;preview?:()=>void}) {
       <div>
         <dt className="catalogue-card-detail">Provider denomination</dt>
         <dd className="catalogue-amount catalogue-card-denomination">
-          {providerAmountUnavailable ? 'Amount required' : row.minAmount===row.maxAmount?row.maxAmount:`${row.minAmount}–${row.maxAmount}`} {row.currency}
+          {providerAmountUnavailable ? 'Amount required' : ipay && row.denominations?.length ? row.denominations.join(', ') :
+            row.minAmount===row.maxAmount?row.maxAmount:`${row.minAmount}–${row.maxAmount}`} {row.currency}
         </dd>
       </div>
-      {row.providerId!=='FINXPLOR'&&<div>
+      {row.providerId!=='FINXPLOR'&&!ipay&&<div>
         <dt className="catalogue-card-detail">Selling price</dt>
         {sellingPrice ? <dd className="catalogue-card-selling-price">
           <span className="catalogue-amount catalogue-card-denomination">AED {sellingPrice}</span>
@@ -313,21 +322,28 @@ function DiscoveryCard({row,preview}:{row:CatalogueRow;preview?:()=>void}) {
     {row.providerId==='FINXPLOR'&&<Layer1Prices row={row}/>}
     {row.observedAt&&Number.isFinite(Date.parse(row.observedAt))&&<p className="catalogue-card-observed">Observed <time dateTime={row.observedAt}>
       {observedDateTime.format(new Date(row.observedAt))}</time> Dubai</p>}
-    {row.providerId!=='FINXPLOR'&&preview&&sellingPrice&&<Button variant="secondary" onClick={preview}>Preview AED price</Button>}
+    {row.providerId!=='FINXPLOR'&&!ipay&&preview&&sellingPrice&&<Button variant="secondary" onClick={preview}>Preview AED price</Button>}
   </li>;
 }
 
-export function CataloguePage({csrfToken,fxRevision=0}:{csrfToken:string;fxRevision?:number}) {
+export function CataloguePage({csrfToken,fxRevision=0,canSyncIpayCatalogue=false}:
+  {csrfToken:string;fxRevision?:number;canSyncIpayCatalogue?:boolean}) {
   const [group,setGroup] = useState('GCC');
-  const [syncing,setSyncing]=useState(false);
+  const [syncing,setSyncing]=useState<'finxplor'|'ipay'|null>(null);
   const [syncMessage,setSyncMessage]=useState('');
-  async function syncCatalogue() {
+  async function syncCatalogue(provider:'finxplor'|'ipay') {
     if(syncing)return;
-    setSyncing(true);setSyncMessage('Syncing every country from Finxplor?');
+    setSyncing(provider);
+    setSyncMessage(provider==='ipay'?'Syncing iPay products…':'Syncing every country from Finxplor…');
     try {
-      const response=await fetch('/staff-api/catalogue/sync',{method:'POST',credentials:'same-origin',
+      const response=await fetch(provider==='ipay'?'/staff-api/catalogue/sync-ipay':'/staff-api/catalogue/sync',{method:'POST',credentials:'same-origin',
         headers:{'x-csrf-token':csrfToken??''}});
-      const result=await response.json();
+      if(response.status===401 || response.status===403) {
+        setSyncMessage(response.status===401 ? 'Sign in again to sync products.' :
+          'Manual sync is unavailable with your current catalogue access.');
+        return;
+      }
+      const result=await readCatalogueOperation(response);
       if(!response.ok || result.persisted!==true)throw new Error();
       const catalogue = `Saved ${result.products} products to PostgreSQL (${result.inserted} new, ${result.unchanged} unchanged).`;
       const layer1 = result.layer1===null ? ' Layer 1 refresh is pending.' : result.layer1
@@ -341,8 +357,12 @@ export function CataloguePage({csrfToken,fxRevision=0}:{csrfToken:string;fxRevis
         : '';
       setSyncMessage(catalogue+layer1+progress);
       discoveryProviders.restart();discoveries.restart();
-    } catch {setSyncMessage('Sync failed. Existing saved products are retained. Check the server sync receipt.');}
-    finally {setSyncing(false);}
+    } catch(error) {
+      setSyncMessage(error instanceof CatalogueOperationPending
+        ? 'The sync was queued. Check the catalogue again after the job finishes.'
+        : 'Sync failed. Saved products remain available.');
+    }
+    finally {setSyncing(null);}
   }
   const [country,setCountry] = useState('');
   const [service,setService] = useState('');
@@ -380,8 +400,16 @@ export function CataloguePage({csrfToken,fxRevision=0}:{csrfToken:string;fxRevis
   return <div className="catalogue-layout">
     <Panel title="Provider discoveries" subtitle="Imported products awaiting review. Denominations are reported by the provider.">
       <div className="catalogue-discovery-tools">
-        <Button type="button" disabled={syncing||!csrfToken} onClick={()=>void syncCatalogue()}>{syncing?'Syncing?':'Sync all Finxplor products'}</Button>
-        <p role="status" aria-live="polite">{syncMessage}</p>
+        {discoveryProvider==='IPAY' ? canSyncIpayCatalogue &&
+          <Button type="button" disabled={Boolean(syncing)||!csrfToken} onClick={()=>void syncCatalogue('ipay')}>
+            {syncing==='ipay'?'Syncing…':'Sync iPay products'}
+          </Button> : discoveryProvider==='FINXPLOR' && discoveryProviders.canSyncFinxplorCatalogue &&
+          <Button type="button" disabled={Boolean(syncing)||!csrfToken} onClick={()=>void syncCatalogue('finxplor')}>
+            {syncing==='finxplor'?'Syncing…':'Sync all Finxplor products'}
+          </Button>}
+        <p role="status" aria-live="polite">{syncMessage ||
+          (discoveryProvider==='FINXPLOR' && discoveryProviders.kind==='ready' && !discoveryProviders.canSyncFinxplorCatalogue
+            ? 'Manual Finxplor sync is unavailable in this workspace. You can browse saved products below.' : '')}</p>
       </div>
       <div className="catalogue-discovery-filters catalogue-filters">
         <SelectCatalogue label="Provider" icon={Building2} value={discoveryProvider} disabled={discoveryProviders.kind!=='ready'||!discoveryProviders.rows.length}

@@ -1,0 +1,14 @@
+{
+  "corridors": [
+    {
+      "id": "AE-IN-TEST",
+      "destinationCountry": "IN",
+      "sendCurrency": "AED",
+      "receiveCurrency": "INR",
+      "payoutMethod": "BANK_ACCOUNT"
+    }
+  ],
+  "supplierRates": {
+    "AE-IN-TEST": "25.20"
+  }
+}

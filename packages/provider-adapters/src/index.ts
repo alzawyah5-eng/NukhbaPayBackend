@@ -10,3 +10,4 @@ export { createIronGatePrepaidReceiptReader } from "./irongate-prepaid-receipt.t
 export { createIronGatePostpaidReceiptReader } from "./irongate-postpaid-receipt.ts";
 export { qualifySslCatalogueRead, qualifyIronGateCatalogueRead } from "./sandbox-catalogue-qualification.ts";
 export { FinxplorCatalogue, finxplorCatalogueCostEvidence, type FinxplorAccount, type FinxplorCatalogueFilter, type FinxplorProduct } from "./finxplor-catalogue.ts";
+export { FinxplorSandboxRemittanceReader, FinxplorRemittanceReadError, prepareFinxplorTransfer } from './finxplor-remittance.ts';

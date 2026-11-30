@@ -114,4 +114,5 @@ export interface FinxplorLayer1Price {
   readonly sourceAmount: string;
   readonly convertedAed: string | null;
   readonly rateSource: 'XE' | 'CURRENCY_API' | 'AED_IDENTITY' | null;
+  readonly lastSavedConversion?: Readonly<{ amountAed: string; rateExpiresAt: string }> | null;
 }

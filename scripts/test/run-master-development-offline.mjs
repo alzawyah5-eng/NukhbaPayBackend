@@ -59,6 +59,8 @@ node('domain-providers',['--experimental-strip-types','--test',
   ...['packages/domain/test','packages/provider-adapters/test'].flatMap(folder=>readdirSync(path.join(root,folder)).filter(n=>n.endsWith('.test.ts')).map(n=>folder+'/'+n))]);
 node('auth0-tools',['--test',...readdirSync(path.join(root,'scripts/test')).filter(n=>/^auth0.*\.test\.mjs$/.test(n)).sort().map(n=>'scripts/test/'+n)]);
 node('browser-boundary',['--test','scripts/test/browser-boundary.test.mjs']);
+node('customer-kyc-preparation',['--experimental-strip-types','--test',
+  'scripts/test/customer-kyc-preparation.test.mjs','scripts/test/uae-pass-poc.test.mjs']);
 node('frozen-migrations',['scripts/rehearse-reviewed-migrations.mjs','--verify-only']);
 node('local-catalogue-startup',['--test','scripts/test/local-catalogue-startup.test.mjs']);
 node('provider-sandbox-config',['--test','scripts/test/provider-sandbox.test.mjs']);

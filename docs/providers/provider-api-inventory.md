@@ -26,7 +26,7 @@ Sandbox reads are backend adapters exercised by local tests. A live sandbox chec
 
 - **SSL-007/008** have DESCO and DPDC wire adapters derived from the service-list parameter definitions. Sandbox qualification needs the assigned biller credentials, the current DPDC selectors and account-number encoding, and confirmed status behavior. The BREB branch-code alias needs confirmation when branch configuration is required.
 - **IRONGATE-016** requires the v2 auto-detection request and response schemas. The extracted page mixes v1 and v2 field names. **IRONGATE-020/021** require complete PLN postpaid inquiry and payment responses. Confirm whether postpaid payment expects `tr_id` as a JSON integer or string for the assigned account. **IRONGATE-055/056** require the readable PDAM endpoint and field definitions. The **IRONGATE-067** PDF adapter requires a paid inquiry and private receipt storage. Its JSON variant still needs a response schema. Live receipt qualification requires approved account egress and receipt scope.
-- **Finxplor** requires the current readable API v1 export with exact authentication, schemas and written operation scope. **iPay** requires a current HTTPS SOAP WSDL or authenticated product feed and an account-specific contract that settles selectors, responses and monetary rules. [Vendor source gaps](provider-api-pack-1.3.md)
+- **Finxplor** requires the current readable API v1 export with exact authentication, schemas and written operation scope. **iPay** has live UAT product file, balance and version reads. Additional account workflows require confirmed selectors, responses and monetary rules. [Vendor source gaps](provider-api-pack-1.3.md)
 
 ## SSL Wireless
 
@@ -151,8 +151,8 @@ Sandbox reads are backend adapters exercised by local tests. A live sandbox chec
 | `IPAY-003` | PinlessRequest | `GET / SOAP /Web/Get or /Web/GetXml; SOAP /ecsoap` | iPay SOAP scope, approved account-number products |
 | `IPAY-004` | PinlessRequest2ndStep | `GET / SOAP /Web/Get or /Web/GetXml; SOAP /ecsoap` | iPay SOAP scope, same account-number request with admitted first-step observation |
 | `IPAY-005` | eCash Transfer | `GET / SOAP /Web/Get or /Web/GetXml; SOAP /ecsoap` | iPay SOAP scope, assigned transfer product and admitted confirmation |
-| `IPAY-006` | GetBalanceSt | `GET / SOAP /Web/Get or /Web/GetXml; SOAP /ecsoap` | iPay SOAP scope |
-| `IPAY-007` | File Download (Product, Invoice) | `GET / SOAP /Web/Get or /Web/GetXml; SOAP /ecsoap` | iPay SOAP scope, product XML only |
+| `IPAY-006` | GetBalanceSt | `GET / SOAP /Web/Get or /Web/GetXml; SOAP /ecsoap` | Live UAT read. The verification receipt excludes the balance. |
+| `IPAY-007` | File Download (Product, Invoice) | `GET / SOAP /Web/Get or /Web/GetXml; SOAP /ecsoap` | Live UAT product XML import into PostgreSQL. Invoices await qualification. |
 | `IPAY-008` | Order - binary PIN file | `GET / SOAP /Web/Get or /Web/GetXml; SOAP /ecsoap` | Deferred |
 | `IPAY-009` | Order download - binary PIN file | `GET / SOAP /Web/Get or /Web/GetXml; SOAP /ecsoap` | Deferred |
 | `IPAY-010` | Order - comma-separated PIN file | `GET / SOAP /Web/Get or /Web/GetXml; SOAP /ecsoap` | Deferred |
@@ -164,7 +164,7 @@ Sandbox reads are backend adapters exercised by local tests. A live sandbox chec
 | `IPAY-016` | GetLastTrans | `GET / SOAP /Web/Get or /Web/GetXml; SOAP /ecsoap` | iPay SOAP scope, redacted product and amount summary |
 | `IPAY-017` | eCashCollection | `GET / SOAP /Web/Get or /Web/GetXml; SOAP /ecsoap` | iPay SOAP scope, assigned cash and cheque products with admitted confirmation |
 | `IPAY-018` | Query | `GET / SOAP /Web/Get or /Web/GetXml; SOAP /ecsoap` | iPay SOAP scope, existing PIN/PINless transaction |
-| `IPAY-019` | Version | `GET / SOAP /Web/Get or /Web/GetXml; SOAP /ecsoap` | iPay SOAP scope |
+| `IPAY-019` | Version | `GET / SOAP /Web/Get or /Web/GetXml; SOAP /ecsoap` | Live UAT read |
 | `IPAY-020` | SelfRegisterSt | `GET / SOAP /Web/Get or /Web/GetXml; SOAP /ecsoap` | Deferred |
 | `IPAY-021` | Reset Password for B2C | `GET / SOAP /Web/Get or /Web/GetXml; SOAP /ecsoap` | Deferred |
 | `IPAY-022` | Check Pin availability | `GET / SOAP /Web/Get or /Web/GetXml; SOAP /ecsoap` | iPay SOAP scope, documented positive response |

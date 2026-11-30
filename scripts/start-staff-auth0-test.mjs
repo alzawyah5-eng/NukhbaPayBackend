@@ -54,8 +54,9 @@ async function matchesIdentityTarget(pool,role,database,databaseOid) {
   } catch {return false;}
 }
 
-export async function startStaffAuth0Test(env=process.env,{reportCallbackFailure,reportStartupFailure,isolatedStaffRead,isolatedStaffWorkspace}={}) {
+export async function startStaffAuth0Test(env=process.env,{reportCallbackFailure,reportStartupFailure,isolatedStaffRead,isolatedStaffWorkspace,remittance,kioskAssets}={}) {
   const {auth,identity,session,databaseOid}=readStaffAuth0TestConfiguration(env);
+  if (remittance && (remittance.tenantId!==auth.tenantId || !kioskAssets)) throw unavailable();
   const pfxPath=env.NUKHBAPAY_STAFF_TLS_PFX_PATH,certPath=env.NUKHBAPAY_STAFF_TLS_CERT_PATH,passphrase=env.NUKHBAPAY_STAFF_TLS_PASSPHRASE;
   if (!pfxPath || !isAbsolute(pfxPath) || !certPath || !isAbsolute(certPath) || !passphrase || passphrase.length<32) throw unavailable();
   if (isolatedStaffRead && isolatedStaffWorkspace) throw unavailable();
@@ -126,6 +127,7 @@ export async function startStaffAuth0Test(env=process.env,{reportCallbackFailure
     }});
     startupStage='localhost HTTPS listener';
     portal=await createStaffPortal({pfx,certificate,passphrase,port:STAFF_PORTAL_PORT,browserAssets,
+      ...(remittance && {remittance,kioskAssets}),
       ...(staffManagement && {staffManagement}),
         ...(staffWorkspace && {staffWorkspace,departmentAccess:staffWorkspace}),
       sessions:integration.sessions,login:integration.login,environment:{NODE_ENV:'development'}});

@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
+import { CatalogueOperationPending, readCatalogueOperation } from './catalogue-operation.js';
 import { Link, NavLink, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowRight, BarChart3, BookOpen, Building2, ClipboardCheck, History, LayoutGrid, LockKeyhole, Menu,
   MonitorSmartphone, RefreshCw, Settings, ShieldCheck, UserPlus, Users, X } from 'lucide-react';
 import { StaffCommandPage } from './pages/StaffCommandPage';
 import { PublicationCommandsPage } from './pages/PublicationCommandsPage';
 import { CataloguePage } from './pages/CataloguePage';
+import { RemittancePage } from './pages/RemittancePage';
 import { StaffDirectoryPage, StaffAuditPage } from './pages/StaffManagementPages';
 import { ManagementOverview, WorkspaceActivityPage, WorkspaceDepartmentsPage, WorkspaceInvitePage, WorkspaceReportsPage, WorkspaceRequestsPage,
   WorkspaceRolesPage, WorkspaceSecurityPage, WorkspaceSessionsPage, WorkspaceSettingsPage } from './pages/TenantWorkspacePages';
@@ -28,6 +30,7 @@ const pages = {
   '/reports': { label: 'Reports', icon: BarChart3, description: 'Current tenant staffing and departments' },
   '/settings': { label: 'Settings', icon: Settings, description: 'Personal workspace preferences' },
   '/catalogue': { label: 'Catalogue', icon: BookOpen, description: 'Products, offers and catalogue activity' },
+  '/remittance': { label: 'Money transfer', icon: History, description: 'Review transfer activity and payment status' },
   '/staff/commands': { label: 'Staff commands', icon: ShieldCheck, description: 'Review or execute a prepared staff request' },
   '/catalogue/publication': { label: 'Publication commands', icon: ClipboardCheck, description: 'Approve or publish a prepared revision' },
 } satisfies Record<WorkspacePath, { label: string; icon: typeof LayoutGrid; description: string }>;
@@ -120,8 +123,7 @@ export function PlatformApp({management=false}:{management?:boolean}={}) {
         method:'POST', credentials:'same-origin', cache:'no-store',
         headers:{'x-csrf-token':session.csrfToken},
       });
-      if (!response.ok) throw new Error();
-      const result = await response.json();
+      const result = await readCatalogueOperation(response);
       if (result?.status==='not-configured') {
         setFxNotice({tone:'warning',message:'Exchange-rate refresh is unavailable until the Currency API key is configured.'});
       } else if (result?.status==='already-running') {
@@ -134,8 +136,10 @@ export function PlatformApp({management=false}:{management?:boolean}={}) {
           ? {tone:'warning', message:`${counts} Currency API quotes were unavailable for ${result.failedCurrencies} currencies.`}
           : {tone:'success',message:counts});
       } else throw new Error();
-    } catch {
-      setFxNotice({tone:'warning',message:'Exchange-rate refresh could not be confirmed. Please retry.'});
+    } catch(error) {
+      setFxNotice(error instanceof CatalogueOperationPending
+        ? {tone:'info',message:'The exchange-rate refresh was queued. Check the catalogue again after the job finishes.'}
+        : {tone:'warning',message:'Exchange-rate refresh could not be confirmed. Please retry.'});
     } finally {
       setFxRefreshing(false);
     }
@@ -240,8 +244,10 @@ export function PlatformApp({management=false}:{management?:boolean}={}) {
         {active==='/audit' && <><StaffAuditPage/>{profile.navigation.includes('/roles') && <WorkspaceActivityPage/>}</>}
         {active==='/reports' && <WorkspaceReportsPage/>}
         {active==='/settings' && <WorkspaceSettingsPage csrfToken={session.csrfToken}/>}
-        {active==='/catalogue' && <CataloguePage csrfToken={session.csrfToken} fxRevision={fxRevision}/>}
+        {active==='/catalogue' && <CataloguePage csrfToken={session.csrfToken} fxRevision={fxRevision}
+          canSyncIpayCatalogue={profile.canSyncIpayCatalogue===true}/>}
         {active==='/catalogue/publication' && <PublicationCommandsPage csrfToken={session.csrfToken}/>}
+        {active==='/remittance' && <RemittancePage csrfToken={session.csrfToken}/>}
         {active==='/staff/commands' && <StaffCommandPage csrfToken={session.csrfToken}/>}
         {!active && <Panel title="Workspace access">
           <Notice tone="warning">This page is unavailable for your current staff session.</Notice>

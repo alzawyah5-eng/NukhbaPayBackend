@@ -7,7 +7,7 @@ export function developmentPreviewEnabled(env: Readonly<Record<string, string | 
   return env['NODE_ENV'] === 'development' && env['NUKHBAPAY_STAFF_UI_PREVIEW'] === 'enabled';
 }
 const routes = new Set(['/', '/login', '/overview', '/staff', '/staff/commands', '/staff/invite', '/roles', '/departments',
-  '/catalogue', '/catalogue/publication', '/access-requests', '/security', '/sessions', '/audit', '/reports', '/settings', '/auth/logged-out']);
+  '/catalogue', '/catalogue/publication', '/remittance', '/access-requests', '/security', '/sessions', '/audit', '/reports', '/settings', '/auth/logged-out']);
 
 export function isBrowserRoute(path: string): boolean {
   if(path==='/management' || path.startsWith('/management/')){

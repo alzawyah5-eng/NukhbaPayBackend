@@ -37,6 +37,7 @@ test('existing React workspace completes catalogue loading and protected command
   const fixtureRequests=new Set();
   let command='STEP_UP_REQUIRED',reviewDecision,expired=false,privatePrice='permitted',publicationAction;
   let loginEnabled=false,staffEnabled=true,configuredCatalogue=false;
+  let ipaySynced=false, canSyncFinxplorCatalogue=false, queueFinxplor=false;
   let discoveryPaginationExpired=false;
   let fxRuns=0, convertedFixturePrice='16.24135802116804';
   const server=createServer((req,res)=>{
@@ -44,7 +45,7 @@ test('existing React workspace completes catalogue loading and protected command
     fixtureRequests.add(url.pathname);
     const reply=(status,body)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(body));};
     if (url.pathname==='/auth/workspace') {reply(expired?401:200,{csrfToken:key,staffId:actor,tenantId:tenant,expiresAtMs:Date.now()+60000,
-      ...(staffEnabled && {canRefreshFxRates:true}),
+      ...(staffEnabled && {canRefreshFxRates:true,canSyncIpayCatalogue:true}),
       navigation:staffEnabled?['/overview','/staff','/audit','/catalogue','/staff/commands','/catalogue/publication']:['/overview']});return;}
     if (url.pathname==='/auth/config') {reply(200,{loginPath:loginEnabled?'/auth/login':null});return;}
     if (url.pathname==='/auth/login') {reply(200,{surface:'fixture login handoff'});return;}
@@ -56,6 +57,22 @@ test('existing React workspace completes catalogue loading and protected command
     }
     if (url.pathname.startsWith('/staff-api/catalogue/')) {
       const view=url.pathname.split('/').pop();
+      if(view==='sync' && req.method==='POST') {
+        assert.equal(req.headers['x-csrf-token'],key);
+        if(queueFinxplor) reply(202,{jobId:requestId});
+        else reply(200,{products:3,inserted:1,unchanged:2,persisted:true});
+        return;
+      }
+      if(url.pathname==='/staff-api/catalogue/jobs/'+requestId && req.method==='GET') {
+        reply(200,{status:'COMPLETED',result:{products:4,inserted:1,unchanged:3,persisted:true}});
+        return;
+      }
+      if(view==='sync-ipay' && req.method==='POST') {
+        assert.equal(req.headers['x-csrf-token'],key);
+        ipaySynced=true;
+        reply(200,{products:1,inserted:1,unchanged:0,persisted:true});
+        return;
+      }
       if (view==='refresh-rates' && req.method==='POST') {
         assert.equal(req.headers['x-csrf-token'],key);
         if (++fxRuns===1) reply(200,{status:'not-configured'});
@@ -74,11 +91,18 @@ test('existing React workspace completes catalogue loading and protected command
         page([{id:'FINXPLOR',name:'Finxplor',hasDiscoveries:true,functions:[
           {name:'List products',method:'GET',path:'/api/v1/products',verification:'Sandbox imported'},
           {name:'Get product details',method:'GET',path:'/api/v1/products/:productId',verification:'Mock verified'},
-        ]},{id:'IPAY',name:'iPay / Qore3',hasDiscoveries:false}],null,null,2,
-        {hasConfiguredServices:configuredCatalogue,pricingPreviewAvailable:false,normalizationStatus:'AED_NORMALIZATION_UNAVAILABLE'});return;
+        ]},{id:'IPAY',name:'iPay / Qore3',hasDiscoveries:ipaySynced}],null,null,2,
+        {hasConfiguredServices:configuredCatalogue,pricingPreviewAvailable:false,normalizationStatus:'AED_NORMALIZATION_UNAVAILABLE',
+          ...(canSyncFinxplorCatalogue && {canSyncFinxplorCatalogue:true})});return;
       }
       if (view==='discoveries') {
         assert.ok(url.searchParams.has('provider'));
+        if(ipaySynced && url.searchParams.get('provider')==='IPAY') {
+          page([{id:'ipay-fixture',name:'Fixture iPay PIN',providerId:'IPAY',brand:'Du',currency:'AED',
+            sourceId:'TST001',sourceCountry:'ARE',minAmount:'25.0100',maxAmount:'50',denominations:['25.0100','50'],
+            reviewReason:'OUTSIDE_PRICED_CATALOGUE_SCOPE',coverageScope:'IPAY_PRODUCT_FILE'}]);
+          return;
+        }
         if(url.searchParams.get('provider')!=='FINXPLOR'){page([],null,null,0,{sourceMarkets:[],productTypes:[]});return;}
         const extra={catalogueCoverage:'PARTIAL',sourceMarkets:[{id:'GTM',name:'Guatemala',region:'Americas'},
           {id:'ARE',name:'United Arab Emirates',region:'GCC'}],productTypes:['Gift cards','Mobile recharge']};
@@ -103,7 +127,9 @@ test('existing React workspace completes catalogue loading and protected command
             convertedAed:convertedFixturePrice,rateSource:'CURRENCY_API'},
         ]},...Array.from({length:19},(_,n)=>({...item,layer1Prices:[
           {basis:'DENOMINATION',sourceKey:'fixture-face',sourceAmount:'25.00',sourceCurrency:'USD',
-            convertedAed:null,rateSource:null},
+            convertedAed:null,rateSource:null,...(n===0&&{
+              lastSavedConversion:{amountAed:'91.81250',rateExpiresAt:'2026-11-28T20:00:00Z'},
+            })},
         ],id:'discovery-'+n,name:'Additional product '+n,...(n===0&&{brand:'Amazon UAE'}),...(n===1&&{currency:'INR',minAmount:'0',maxAmount:'0',layer1Prices:[]})})),last];
         page(rows.slice(0,limit),limit<rows.length?cursor:null,null,rows.length,extra);return;
       }
@@ -240,6 +266,20 @@ test('existing React workspace completes catalogue loading and protected command
       'Initial React page did not render',30000);
     targetAtFixture=true;
     await visible('Sandbox discovery fixture');
+    await t.test('Finxplor sync is offered only when the catalogue advertises it',async()=>{
+      await visible('Manual Finxplor sync is unavailable in this workspace.');
+      assert.equal(await run("document.body.textContent.includes('Sync all Finxplor products')"),false);
+      assert.equal(fixtureRequests.has('/staff-api/catalogue/sync'),false);
+      canSyncFinxplorCatalogue=true;
+      await go('/catalogue');
+      await visible('Sync all Finxplor products');
+      await click('Sync all Finxplor products');
+      await visible('Saved 3 products to PostgreSQL (1 new, 2 unchanged).');
+      queueFinxplor=true;
+      await visible('Sync all Finxplor products');
+      await click('Sync all Finxplor products');
+      await visible('Saved 4 products to PostgreSQL (1 new, 3 unchanged).');
+    });
     assert.equal(await run("document.querySelector('select option:checked[value=FINXPLOR]')?.value"),'FINXPLOR');
     assert.equal(fixtureRequests.has('/staff-api/catalogue/countries'),false);
     assert.equal(await run("document.body.textContent.includes('Finxplor API functions') || document.body.textContent.includes('/api/v1/products/:productId')"),false);
@@ -252,6 +292,10 @@ test('existing React workspace completes catalogue loading and protected command
     await visible('Converted AED price');
     await visible('3.17 GBP');
     await visible('AED 16.24135802116804');
+    await visible('AED 91.81250');
+    await visible('Last saved · rate expired');
+    assert.ok(await run("[...document.querySelectorAll('small')].some(label=>label.textContent.includes('rate expired') && label.textContent.includes('29 Nov') && label.textContent.includes('00:00 Dubai'))"));
+    await visible('Awaiting exchange rate');
     await t.test('Exchange-rate refresh sits beside Sign out, reports configuration and reloads AED prices',async()=>{
       assert.deepEqual(await run("[...document.querySelectorAll('.topbar-actions button')].map(b=>b.textContent.trim())"),
         ['Refresh exchange rates','Sign out']);
@@ -303,6 +347,10 @@ test('existing React workspace completes catalogue loading and protected command
     await fill('provider-discovery-search','no-fixture');await click('Find provider products');
     await visible('No provider products match your filters.');
     await select('Provider','IPAY');await visible('No products have been imported for this provider.');
+    await click('Sync iPay products');
+    await visible('Saved 1 products to PostgreSQL');
+    await visible('Fixture iPay PIN');
+    await visible('25.0100, 50 AED');
     await select('Provider','FINXPLOR');await visible('Sandbox discovery fixture');
     configuredCatalogue=true;
     await go('/catalogue');

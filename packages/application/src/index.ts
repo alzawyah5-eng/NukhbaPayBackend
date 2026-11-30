@@ -120,6 +120,11 @@ export * from './administration/staff-workspace.js';
 export { AED_NORMALIZATION_UNAVAILABLE, AedNormalizationUnavailableError } from './fx/normalization-unavailable.js';
 export * from './fx/contracts.js';
 export * from './fx/normalization.js';
+export * from './remittance/contracts.js';
+export * from './remittance/service.js';
+export * from './remittance/customer-kyc-preparation.js';
+export { calculateCatalogueSellingPrice, calculateRemittancePricing, validatePricingPolicy } from '../../domain/src/transfer-pricing.js';
+export type { PricingPolicy } from '../../domain/src/transfer-pricing.js';
 
 export { calculateAedAcquisitionCost, ACQUISITION_CALCULATOR_VERSION, LEGACY_ACQUISITION_CALCULATOR_VERSION }
   from '../../domain/src/acquisition-cost.js';

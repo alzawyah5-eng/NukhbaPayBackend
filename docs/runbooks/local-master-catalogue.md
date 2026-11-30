@@ -5,7 +5,7 @@
 > [Refresh Finxplor customer prices in AED](#refresh-finxplor-customer-prices-in-aed)
 > for the provider feed and the refresh schedule.
 
-The local-development target is `nukhbapay_catalogue` on the registered Windows PostgreSQL 18 service at `127.0.0.1:5432`. The setup uses the verified Windows cluster inspection and checks for database and role name conflicts. Staff authentication and membership stay in `nukhbapay_staff`. The catalogue workload roles have no `CONNECT` grant on that database.
+The local-development target is `nukhbapay_catalogue` on the registered Windows PostgreSQL 18 service at `127.0.0.1:5432`. The setup uses the verified Windows cluster inspection and checks for database and role name conflicts. With a verified staff consolidation receipt, the same database also holds IAM, staff sessions, workspace data and staff audit history. Staff and catalogue connections retain separate credentials and separate table privileges.
 
 Start the catalogue-enabled backend from the `backend` folder in Windows PowerShell:
 
@@ -28,6 +28,14 @@ Register each reviewed schema change as the next numbered transactional SQL file
 The local manifest covers products, accounts, mappings, snapshots, offers, refresh storage, pricing drafts, submission and publication evidence, the transactional outbox and the published read projection. Local migration `010_commercial_draft_evidence.sql` adds immutable, tenant-scoped quote and FX evidence tied to the original draft transaction, request and creation audit. The schema owner alone has access to this table until a persistent draft writer is qualified. `setup-windows-catalogue.ps1 -Rehearse` uses the saved migration role to verify evidence, the draft, approval, publication and outbox transaction, then rolls back its schema changes and test rows. The original disposable installers retain their target guards. This local catalogue package uses independent publication schema changes and pins the unchanged refresh and delivery SQL dependencies. Publication, delivery, channel access and refresh execution still require qualified workload and authority contracts.
 
 Append `-Check` for a read-only preflight with saved credentials and no listener. It reports pending migrations so the normal startup command can apply them. Only the server-selected staff tenant may obtain a catalogue transaction scope, and IAM must authorize `catalog.read` before the catalogue appears in the workspace. Catalogue reads retain the existing staff audit requirement. The initial installation configures no provider availability or staff permission grants.
+
+### Local staff database consolidation
+
+The one-time migration copies the staff schemas into `nukhbapay_catalogue` and keeps its existing tenant row. It requires the registered Windows cluster, matching tenant ID and key, and the same configured catalogue marker. It rehearses the copy in a transaction that rolls back. Application verifies each copied table's row fingerprint, ownership and RLS settings and denies privileges that cross between staff and catalogue tables.
+
+For a new consolidation, run `.\scripts\consolidate-windows-staff-database.ps1 -Mode Rehearse` from the backend folder first. Run it with `-Mode Apply` during a local Staff Portal maintenance window, with the old portal stopped and staff sessions expired. The apply run retains private PostgreSQL archives for both databases under the Windows user's existing NukhbaPay vault. It writes the ignored cutover receipt after commit. Verify the launcher with `.\scripts\staff-local.ps1 -Catalogue -Check` before starting the portal.
+
+The original `nukhbapay_staff` database is retained as the pre-cutover copy. Once the unified portal has accepted new writes, reconcile those writes before restoring an earlier database or changing the active target.
 
 ## Finxplor discovery pilot
 
@@ -230,3 +238,32 @@ disposable acceptance target. The separate `pnpm layer1:test:postgres`
 command exercises exact pricing reads, identity arithmetic and historical
 replay on PostgreSQL 18 with synthetic inputs. Migration 018 adds exact v2
 valuation checks and preserves legacy evidence.
+
+## Sync the iPay UAT catalogue
+
+The Windows local catalogue importer uses the enrolled staff tenant's assigned
+UAE UAT terminal and the product group in the private `backend/.env` iPay
+settings. It matches the terminal against the registered `IPAY` provider
+account. That account stays disabled for financial execution. The HTTPS SOAP
+adapter requests the current authenticated product file with `FileType=1`.
+
+Run these commands from `backend` to install the local schema, check the
+read-only binding and import the current file.
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File .\scripts\setup-windows-catalogue.ps1 -ForStartup
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File .\scripts\setup-windows-catalogue.ps1 -VerifyIpay
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File .\scripts\setup-windows-catalogue.ps1 -SyncIpay
+```
+
+A tenant staff manager can also choose **iPay / Qore3** under provider
+discoveries and click **Sync iPay products**. The importer records a complete
+scan of the assigned file under `IPAY_PRODUCT_FILE`. Reimporting the same
+version and contents records a confirmation without duplicating product rows.
+A lower version or changed content under the same version stops the import.
+
+In PostgreSQL, query `nukhabapay.observed_catalogue_discoveries` for the
+current products and `nukhabapay.catalogue_discovery_scans` for the product
+group and version. The file's decimal denominations are face values. An amount
+placeholder requires a customer amount. The UAE source country identifies the
+terminal's catalogue and does not establish the redemption market of each item.
