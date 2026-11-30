@@ -14,7 +14,7 @@ export interface AdministrationAuthority {
 /** The default authority enforces the active phase. An isolated read scope is selected by trusted composition. */
 export function createAdministrationAuthority(repository:StaffAuthorizationRepository,now:()=>Date,
   isolatedReadScope?:IsolatedStaffReadScope,isolatedWorkspaceTenant?:string,
-  catalogueReadScope?:IsolatedStaffReadScope | {readonly stagingTenantId:string}):AdministrationAuthority {
+  catalogueReadScope?:IsolatedStaffReadScope | {readonly stagingTenantId:string;readonly allowManagerSync?:boolean}):AdministrationAuthority {
   const scope=isolatedReadScope && Object.freeze({ ...isolatedReadScope });
   const catalogue=catalogueReadScope && Object.freeze({ ...catalogueReadScope });
   return Object.freeze({async require(identity:VerifiedStaffIdentity,tenantId:string,permission:string){
@@ -34,7 +34,7 @@ export function createAdministrationAuthority(repository:StaffAuthorizationRepos
       let decision=ordinary;
       if(!ordinary.allowed && catalogue && permission==='catalog.read'){
         decision='stagingTenantId' in catalogue
-          ? authorizeStagingCatalogueRead(context,request,catalogue.stagingTenantId)
+          ? authorizeStagingCatalogueRead(context,request,catalogue.stagingTenantId,catalogue.allowManagerSync)
           : authorizeIsolatedCataloguePreview(context,request,catalogue);
       }
       if(!decision.allowed||now().getTime()>=identity.security.expiresAt*1000)throw new AdministrationError(403);

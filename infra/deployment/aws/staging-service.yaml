@@ -23,6 +23,10 @@ Parameters:
     Type: String
     Default: ''
     Description: Read-only staging catalogue database credentials.
+  CatalogueJobsSecretArn:
+    Type: String
+    Default: ''
+    Description: Optional staging-only catalogue job credentials.
   Auth0SecretArn:
     Type: String
     Default: ''
@@ -48,6 +52,9 @@ Rules:
 
 Conditions:
   StaffConfigured: !Not [!Equals [!Ref Auth0SecretArn, '']]
+  CatalogueJobsConfigured: !And
+    - !Condition StaffConfigured
+    - !Not [!Equals [!Ref CatalogueJobsSecretArn, '']]
 
 Resources:
   LoadBalancerSecurityGroup:
@@ -155,6 +162,12 @@ Resources:
                   Action: secretsmanager:GetSecretValue
                   Resource: [!Ref RuntimeSecretArn, !Ref CatalogueSecretArn, !Ref Auth0SecretArn]
                 - !Ref AWS::NoValue
+              - !If
+                - CatalogueJobsConfigured
+                - Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource: !Ref CatalogueJobsSecretArn
+                - !Ref AWS::NoValue
   StaffTask:
     Type: AWS::ECS::TaskDefinition
     Properties:
@@ -202,6 +215,11 @@ Resources:
                 ValueFrom: !Sub '${CatalogueSecretArn}:NUKHBAPAY_STAGING_CATALOGUE_ID::'
               - Name: NUKHBAPAY_STAFF_AUTH0_CLIENT_SECRET
                 ValueFrom: !Sub '${Auth0SecretArn}:NUKHBAPAY_STAFF_AUTH0_CLIENT_SECRET::'
+              - !If
+                - CatalogueJobsConfigured
+                - Name: NUKHBAPAY_STAGING_CATALOGUE_JOBS
+                  ValueFrom: !Ref CatalogueJobsSecretArn
+                - !Ref AWS::NoValue
             - !Ref AWS::NoValue
           LogConfiguration:
             LogDriver: awslogs

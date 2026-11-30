@@ -12,12 +12,13 @@ import { createAwsStagingIdentityRuntime, parseIdentityRuntimeConfiguration } fr
 import { createAwsStagingStaffSessionStore } from '../packages/database/dist/database/src/staff-session-store.js';
 import { createAwsStagingCatalogueStorage } from '../packages/database/dist/database/src/local-catalogue-storage.js';
 import { workspaceReady, workspaceWriterReady } from './start-windows-staff-portal.mjs';
+import { startStagingCatalogueJobs } from './staging-catalogue-jobs.mjs';
 
-let iam, sessions, catalogue, reader, writer, integration, portal;
+let iam, sessions, catalogue, reader, writer, integration, portal, catalogueJobs;
 async function close() {
   integration?.close();
   await portal?.close().catch(()=>undefined);
-  await Promise.allSettled([iam?.close(),sessions?.close(),catalogue?.close(),reader?.end(),writer?.end()]);
+  await Promise.allSettled([iam?.close(),sessions?.close(),catalogue?.close(),reader?.end(),writer?.end(),catalogueJobs?.close()]);
 }
 
 let phase='staging configuration';
@@ -46,9 +47,12 @@ try {
   phase='staging login and catalogue assembly';
   integration=await prepareStaffLoginIntegration(auth,{now,fetch:globalThis.fetch,
     backend:{repository,auditWriter,sessionStore:sessions,checkReadiness}});
+  phase='staging catalogue jobs';
+  catalogueJobs=await startStagingCatalogueJobs({env,target,tenantId:auth.tenantId});
   const {staffAdministration,staffCatalogue}=createStaffAdministration({repository,auditWriter,now,
     readers:{staff:createStaffAdministrationReader(reader),catalogue:catalogue.read},
     stagingCatalogueTenant:auth.tenantId,
+    stagingCatalogueManagerSync:Boolean(catalogueJobs),
     configuredDiscoveryProviders:['FINXPLOR','IPAY']});
   const staffWorkspace=new StaffWorkspaceService({repository,now,authority:createAdministrationAuthority(repository,now),
     store:createStaffWorkspaceStore(reader,writer)});
@@ -57,7 +61,8 @@ try {
     browserAssets:loadBrowserAssets('/app/staff-browser/'),
     kioskAssets:loadKioskAssets('/app/kiosk/'),
     login:integration.login,sessions:integration.sessions,staffManagement:staffAdministration,
-    staffCatalogue,staffWorkspace,departmentAccess:staffWorkspace,finxplorLayer1Prices:catalogue.readFinxplorLayer1Prices});
+    staffCatalogue,staffWorkspace,departmentAccess:staffWorkspace,finxplorLayer1Prices:catalogue.readFinxplorLayer1Prices,
+    ...(catalogueJobs && {catalogueJobs})});
   console.info('AWS staging staff portal is ready');
   process.once('SIGINT',()=>void close());
   process.once('SIGTERM',()=>void close());

@@ -19,9 +19,15 @@ Parameters:
     AllowedPattern: 'nukhbapay-staging-postgres\.[a-z0-9]+\.eu-north-1\.rds\.amazonaws\.com'
   MasterSecretArn:
     Type: String
+  CatalogueJobsSecretArn:
+    Type: String
+    Default: ''
   ImageDigest:
     Type: String
     AllowedPattern: 'sha256:[a-f0-9]{64}'
+
+Conditions:
+  CatalogueJobsConfigured: !Not [!Equals [!Ref CatalogueJobsSecretArn, '']]
 
 Resources:
   CatalogueReader:
@@ -75,6 +81,12 @@ Resources:
               - Effect: Allow
                 Action: secretsmanager:GetSecretValue
                 Resource: [!Ref MasterSecretArn, !Ref CatalogueReader]
+              - !If
+                - CatalogueJobsConfigured
+                - Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource: !Ref CatalogueJobsSecretArn
+                - !Ref AWS::NoValue
   SnapshotRole:
     Type: AWS::IAM::Role
     Properties:
@@ -161,8 +173,45 @@ Resources:
               awslogs-region: !Ref AWS::Region
               awslogs-stream-prefix: restore
 
+  CatalogueJobsSetupTask:
+    Condition: CatalogueJobsConfigured
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: nukhbapay-staging-catalogue-jobs-setup
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '256'
+      Memory: '512'
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      ContainerDefinitions:
+        - Name: provision-catalogue-jobs
+          Image: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.${AWS::URLSuffix}/nukhbapay/staging-app@${ImageDigest}'
+          ReadonlyRootFilesystem: true
+          Command: [node, scripts/setup-staging-catalogue-jobs.mjs]
+          Environment:
+            - Name: NUKHBAPAY_STAGING_RDS_HOST
+              Value: !Ref DatabaseHost
+            - Name: NUKHBAPAY_STAGING_CATALOGUE_ID
+              Value: !Ref CatalogueId
+          Secrets:
+            - Name: STAGING_DB_USERNAME
+              ValueFrom: !Sub '${MasterSecretArn}:username::'
+            - Name: STAGING_DB_PASSWORD
+              ValueFrom: !Sub '${MasterSecretArn}:password::'
+            - Name: NUKHBAPAY_STAGING_CATALOGUE_RUNTIME_PASSWORD
+              ValueFrom: !Sub '${CatalogueJobsSecretArn}:databasePassword::'
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref RestoreLogs
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: catalogue-jobs
+
 Outputs:
   TaskDefinition:
     Value: !Ref RestoreTask
   CatalogueSecretArn:
     Value: !Ref CatalogueReader
+  CatalogueJobsSetupTask:
+    Condition: CatalogueJobsConfigured
+    Value: !Ref CatalogueJobsSetupTask

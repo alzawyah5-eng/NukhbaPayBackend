@@ -55,7 +55,7 @@ export function projectIpayCatalogue(catalogue, sourceCountry) {
   });
 }
 
-async function requireAccount(client, tenantId, providerAccountId, terminalId) {
+export async function requireIpayCatalogueAccount(client, tenantId, providerAccountId, terminalId) {
   const { rowCount } = await client.query(`SELECT 1 FROM nukhabapay.provider_accounts
     WHERE tenant_id=$1 AND id=$2 AND provider_code='IPAY' AND status='DISABLED'
       AND lower(external_account_key)=lower('terminal:' || $3)`, [tenantId, providerAccountId, terminalId]);
@@ -158,7 +158,7 @@ async function main(operation) {
     if (target?.verified !== true) throw new Error('iPay catalogue database target unavailable');
     await client.query('BEGIN READ ONLY');
     await scopeTenant(client, tenantId);
-    await requireAccount(client, tenantId, providerAccountId, terminalId);
+    await requireIpayCatalogueAccount(client, tenantId, providerAccountId, terminalId);
     await client.query('COMMIT');
     if (operation === '--sync') {
       const { rows: [lock] } = await client.query('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS acquired',
@@ -181,7 +181,7 @@ async function main(operation) {
     const observedAt = new Date().toISOString();
     await client.query('BEGIN');
     await scopeTenant(client, tenantId);
-    await requireAccount(client, tenantId, providerAccountId, terminalId);
+    await requireIpayCatalogueAccount(client, tenantId, providerAccountId, terminalId);
     const receipt = await storeIpayCatalogue(client, account, file.catalogue, country, observedAt);
     if ((await client.query('COMMIT')).command !== 'COMMIT') throw new Error('iPay catalogue commit unconfirmed');
     console.log(JSON.stringify({ ...receipt, persisted: true }));

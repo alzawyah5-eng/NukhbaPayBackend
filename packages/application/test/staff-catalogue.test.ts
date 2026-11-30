@@ -55,6 +55,14 @@ test('staging activates catalogue reads for the configured tenant and respects a
  grants=[{...grant,revokedAt:SYNTHETIC_NOW}];
  await assert.rejects(()=>staging.available(f.identity,f.tenant),{status:403});
  assert.deepEqual({reads,audits},{reads:1,audits:1});
+ grants=[{...grant,roleCode:'TENANT_STAFF_MANAGER'}];
+ await assert.rejects(()=>staging.available(f.identity,f.tenant),{status:403});
+ const jobs=createStaffAdministration({...deps,stagingCatalogueTenant:f.tenant,stagingCatalogueManagerSync:true}).staffCatalogue!;
+ assert.equal(await jobs.available(f.identity,f.tenant),true);
+ await assert.rejects(()=>jobs.read(f.identity,f.tenant,'offers',{}),{status:403});
+ await assert.rejects(()=>jobs.available(f.identity,foreignTenant),{status:403});
+ grants=grants.map(row=>({...row,revokedAt:SYNTHETIC_NOW}));
+ await assert.rejects(()=>jobs.available(f.identity,f.tenant),{status:403});
 });
 
 test('economics reuse exact existing pricing and require separate authorization',async()=>{

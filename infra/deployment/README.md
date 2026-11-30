@@ -34,7 +34,7 @@ The authenticated staging profile is `nukhbapay-staging` in Europe (Stockholm),
 | Nest API and provider workers | ECS Fargate and ECR | Run tasks in private subnets with separate task roles and controlled outbound access. |
 | PostgreSQL | Private Amazon RDS for PostgreSQL 18 | Preserve the `nukhbapay_catalogue` and `nukhbapay_staff` logical database boundaries. Enable encryption, TLS and backups. Restrict ingress to the relevant workloads. |
 | Runtime credentials | AWS Secrets Manager | Give the application and each worker access to its own staging Auth0, database and provider credentials. |
-| Scheduled FX sync | EventBridge Scheduler targeting an ECS task | Run at 00:00 and 12:00 in `Asia/Dubai`. Use the same refresh operation for manager-triggered sync. |
+| Scheduled FX sync | Staging catalogue worker and PostgreSQL queue | One job per 00:00 and 12:00 `Asia/Dubai` slot. Manual refresh uses the same rate and pricing adapters. |
 
 If the advisory AI worker is included, give it a separate workload identity and
 sanitized jobs. Scope database, provider and payment credentials to their own
@@ -130,12 +130,58 @@ aws cloudformation deploy --profile nukhbapay-staging --region eu-north-1 `
    secret for setup. Enroll approved staging staff after the schema is ready.
    The staff session schema binds the Auth0 test issuer. The staff, catalogue,
    and Auth0 secrets are separate bindings in the service template.
-4. Move the Windows provider launchers and scheduled task into ECS jobs. Preserve
-   the Finxplor resume checkpoints, iPay versioned imports, and exact AED
-   conversion policy. Verify account scope for each test provider.
-5. Build the release from a revision that includes the iPay sync changes.
-   Exercise authentication, product paging, manual provider sync, scheduled FX,
-   and database restore before switching the staging DNS record.
+4. Enable the staging catalogue worker as described below. Verify the approved
+   sandbox account scope, authenticated manager actions, provider paging,
+   manual refresh, and the current FX slot.
+
+## Staging catalogue sync and FX
+
+The optional `CatalogueJobsSecretArn` parameter enables jobs for the existing
+staging tenant. The staff portal accepts the same manager-authorized actions
+as localhost and returns a job ID. The browser polls the protected status route.
+PostgreSQL deduplicates concurrent requests. A worker lock covers task rollouts,
+and PostgreSQL retains Finxplor's scan position across task replacement. iPay
+imports use the versioned UAT Product File. Currency API refresh runs once per
+Dubai half-day slot. It saves the same Layer 1 source and AED values as localhost.
+
+Create a staging-only Secrets Manager JSON secret with `databasePassword`
+(64 lowercase random hex characters), and add the operations being qualified.
+The values below are placeholders.
+
+```json
+{
+  "databasePassword": "<generated runtime password>",
+  "finxplor": {
+    "accountId": "<staging Finxplor provider account UUID>",
+    "credentialReference": "finxplor/sandbox/registration-<registration>",
+    "apiKey": "<approved sandbox key>"
+  },
+  "ipay": {
+    "accountId": "<staging iPay provider account UUID>",
+    "terminalId": "<UAT terminal>",
+    "password": "<UAT password>",
+    "groupNumber": "<UAT product group>",
+    "namespace": "<SOAP namespace>",
+    "action": "<approved SOAP action>",
+    "requestElementNamespace": "",
+    "resultElement": "ProcessResult",
+    "resultElementNamespace": "<approved response namespace>"
+  },
+  "currencyApiKey": "<staging Currency API key>"
+}
+```
+
+With the catalogue worker image published, update the restore stack with
+`CatalogueJobsSecretArn` and that image digest. Run its `CatalogueJobsSetupTask`
+on Fargate with the existing staging application subnets and security group.
+It verifies the RDS catalogue marker and its role, installs the additive job
+schema, then enables the restricted catalogue writer. Check its exit code and
+the `catalogue-jobs` stream in `/nukhbapay/staging/restore`. Update the staff
+service stack with the same secret ARN and worker image after setup succeeds.
+The worker keeps the provider accounts in `DISABLED` status for financial
+execution. Acquisition cost stays unset. Reviewed local customer-price fixture
+files remain local. Staging refresh uses the imported catalogue observations
+and preserves existing stored customer-price records.
 
 ## Database migration baseline
 

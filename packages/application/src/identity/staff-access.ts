@@ -283,11 +283,14 @@ export function authorizeStagingCatalogueRead(
   context: StaffAuthorizationContext,
   request: StaffAuthorizationRequest,
   tenantId: string,
+  allowManagerSync = false,
 ): StaffAuthorizationDecision {
   if (request.scope !== "TENANT" || request.permissionCode !== "catalog.read" || request.tenantId !== tenantId) {
     return deny("SCOPE_MISMATCH");
   }
-  return evaluateStaffAccess(context, request, undefined, "4");
+  const ordinary = evaluateStaffAccess(context, request, undefined, "4");
+  return ordinary.allowed || !allowManagerSync ? ordinary : evaluateStaffAccess(context,
+    { ...request, permissionCode: "tenant.staff.read" }, ["TENANT_STAFF_MANAGER"]);
 }
 
 export function activeTenantRoleCodes(context: ResolvedStaffTenantContext, now: number): readonly string[] {

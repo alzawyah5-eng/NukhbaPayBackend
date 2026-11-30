@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { parseEnv } from 'node:util';
+import { pathToFileURL } from 'node:url';
 import pg from '../packages/database/node_modules/pg/lib/index.js';
 import { FinxplorCatalogue, FinxplorCatalogueChanged } from '../packages/provider-adapters/src/finxplor-catalogue.ts';
 import { openFinxplorCheckpoint } from './finxplor-catalogue-checkpoint.mjs';
@@ -19,7 +20,7 @@ let refreshProgress;
 const global = process.argv[2] === '--global';
 const approvedCoverage = global ? 'ALL_COUNTRIES' : 'ARE_GIFT_CARD';
 
-async function localAccount(client, account, reference) {
+export async function requireFinxplorCatalogueAccount(client, account, reference) {
   const { rows: [row] } = await client.query(`
     SELECT external_account_key FROM nukhabapay.provider_accounts
     WHERE tenant_id=$1 AND id=$2 AND provider_code='FINXPLOR' AND status='DISABLED'`,
@@ -69,6 +70,81 @@ async function saveArtwork(client, account, products, observedAt) {
     WHERE previous.observed_at<=excluded.observed_at`,
     [account.tenantId,account.providerAccountId,JSON.stringify(artwork),observedAt]);
   return saved.rowCount;
+}
+
+// Called with a provider account already verified inside a tenant-scoped transaction.
+export async function storeFinxplorCatalogue(client, account, products, coverage, {
+  refreshRunId, globalCatalogue = false, verifyReplay,
+} = {}) {
+  const {tenantId, providerAccountId} = account;
+    const records = products.map(product => ({
+      id: randomUUID(), source_id: product.sourceId,
+      source_digest: sourceDigest(product),
+      product_name: product.name, brand: product.brand, source_country: product.country, currency: product.currency,
+      category: product.category, delivery: product.delivery, denominations: product.denominations,
+      min_amount: product.minAmount, max_amount: product.maxAmount,
+      source_country_label: product.sourceCountryLabel, source_category_label: product.sourceCategoryLabel,
+    }));
+    let scanDigest, legacyCorrections;
+    if (coverage) {
+      // Sort by SKU itself. The separator can be part of another SKU's prefix.
+      const lines = records.slice().sort((a, b) => a.source_id < b.source_id ? -1 : a.source_id > b.source_id ? 1 : 0)
+        .map(row => row.source_id + ':' + row.source_digest);
+      scanDigest = createHash('sha256').update(coverage.scope + '\n' + lines.join('\n')).digest('hex');
+      const { rows: [latest] } = await client.query(`
+        SELECT id,product_count,scan_digest FROM nukhabapay.catalogue_discovery_scans
+        WHERE tenant_id=$1 AND provider_account_id=$2 AND coverage_scope=$3 ORDER BY completed_at DESC,id DESC LIMIT 1`,
+      [tenantId, providerAccountId, coverage.scope]);
+      if (!globalCatalogue && latest && products.length < latest.product_count) throw configError();
+      const corrections = await client.query(`INSERT INTO nukhabapay.catalogue_discovery_coverage_corrections(tenant_id,provider_account_id,scan_id)
+        SELECT tenant_id,provider_account_id,id FROM nukhabapay.catalogue_discovery_scans
+        WHERE tenant_id=$1 AND provider_account_id=$2 AND coverage_scope IS NULL ON CONFLICT DO NOTHING`, [tenantId, providerAccountId]);
+      legacyCorrections = corrections.rowCount;
+      if (latest?.scan_digest === scanDigest) {
+        await verifyReplay?.(latest.id, scanDigest);
+        await client.query(`INSERT INTO nukhabapay.catalogue_discovery_confirmations(tenant_id,provider_account_id,scan_id,run_id,observed_at)
+          VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,
+        [tenantId,providerAccountId,latest.id,refreshRunId,coverage.observedAt]);
+        if (globalCatalogue) await saveArtwork(client,account,products,coverage.observedAt);
+        return {result:'REPLAYED', unchanged:products.length, inserted:0, products:products.length, scanDigest, legacyCorrections:corrections.rowCount};
+      }
+    }
+    const inserted = await client.query(`
+      INSERT INTO nukhabapay.catalogue_discoveries
+        (id,tenant_id,provider_account_id,source_id,source_digest,product_name,brand,source_country,
+         currency,category,delivery,denominations,min_amount,max_amount,source_country_label,source_category_label)
+      SELECT id,$1,$2,source_id,source_digest,product_name,brand,source_country,currency,
+        category,delivery,denominations,min_amount,max_amount,source_country_label,source_category_label
+      FROM jsonb_to_recordset($3::jsonb) AS p(id uuid,source_id text,source_digest text,product_name text,
+        brand text,source_country text,currency text,category text,delivery text,denominations jsonb,
+        min_amount text,max_amount text,source_country_label text,source_category_label text)
+      ON CONFLICT (tenant_id,provider_account_id,source_id,source_digest) DO NOTHING
+      RETURNING id`, [tenantId, providerAccountId, JSON.stringify(records)]);
+    const { rows } = await client.query(`
+      SELECT d.id FROM nukhabapay.catalogue_discoveries d
+      JOIN jsonb_to_recordset($3::jsonb) AS p(source_id text,source_digest text)
+        ON (p.source_id,p.source_digest)=(d.source_id,d.source_digest)
+      WHERE d.tenant_id=$1 AND d.provider_account_id=$2`,
+    [tenantId, providerAccountId, JSON.stringify(records.map(({source_id,source_digest}) => ({source_id,source_digest})))]);
+    if (rows.length !== products.length) throw configError();
+    if (coverage) {
+      const scan = randomUUID();
+      await client.query(`INSERT INTO nukhabapay.catalogue_discovery_scans
+        (id,tenant_id,provider_account_id,coverage_scope,page_count,product_count,source_observed_at,scan_digest)
+        VALUES ($3,$1,$2,$4,$5,$6,$7,$8)`, [tenantId, providerAccountId, scan, coverage.scope,
+      coverage.pages, rows.length, coverage.observedAt, scanDigest]);
+      const items = await client.query(`INSERT INTO nukhabapay.catalogue_discovery_scan_items
+        (tenant_id,provider_account_id,scan_id,discovery_id) SELECT $1,$2,$3,id FROM unnest($4::uuid[]) AS ids(id)`,
+      [tenantId, providerAccountId, scan, rows.map(row => row.id)]);
+      if (items.rowCount !== products.length) throw configError();
+      await client.query('SET CONSTRAINTS ALL IMMEDIATE');
+      await client.query(`INSERT INTO nukhabapay.catalogue_discovery_confirmations(tenant_id,provider_account_id,scan_id,run_id,observed_at)
+        VALUES($1,$2,$3,$4,$5)`,[tenantId,providerAccountId,scan,refreshRunId,coverage.observedAt]);
+    }
+    if (globalCatalogue) await saveArtwork(client,account,products,coverage.observedAt);
+    return { result:coverage || inserted.rowCount ? 'IMPORTED' : 'REPLAYED',
+      ...(coverage ? {scanDigest, legacyCorrections} : {id:rows[0].id,completeness:'SAMPLE'}),
+      inserted:inserted.rowCount, unchanged:rows.length-inserted.rowCount, products:rows.length };
 }
 
 async function main() {
@@ -178,7 +254,7 @@ async function main() {
       console.log(JSON.stringify(result, null, 2));
       return;
     }
-    await localAccount(client, account, reference);
+    await requireFinxplorCatalogueAccount(client, account, reference);
     if (refreshArtwork) {
       phase = 'current catalogue artwork refresh';
       const {rows} = await client.query(`SELECT source_id,brand,source_country FROM nukhabapay.observed_catalogue_discoveries
@@ -341,94 +417,27 @@ async function main() {
       scopeQualification = await import('./test/qualify-finxplor-pagination.mjs');
       refreshProgress.protocolCases = await scopeQualification.qualifyFinxplorPagination(account,reference,capturedPages,coverage);
     }
-    const records = products.map(product => ({
-      id: randomUUID(), source_id: product.sourceId,
-      source_digest: sourceDigest(product),
-      product_name: product.name, brand: product.brand, source_country: product.country, currency: product.currency,
-      category: product.category, delivery: product.delivery, denominations: product.denominations,
-      min_amount: product.minAmount, max_amount: product.maxAmount,
-      source_country_label: product.sourceCountryLabel, source_category_label: product.sourceCategoryLabel,
-    }));
     phase = 'discovery transaction';
     await client.query('BEGIN');
     await scoped();
-    await localAccount(client, account, reference);
-    let scanDigest;
-    if (coverage) {
-      // Sort by SKU itself. The separator can be part of another SKU's prefix.
-      const lines = records.slice().sort((a, b) => a.source_id < b.source_id ? -1 : a.source_id > b.source_id ? 1 : 0)
-        .map(row => row.source_id + ':' + row.source_digest);
-      scanDigest = createHash('sha256').update(coverage.scope + '\n' + lines.join('\n')).digest('hex');
-      const { rows: [latest] } = await client.query(`
-        SELECT id,product_count,scan_digest FROM nukhabapay.catalogue_discovery_scans
-        WHERE tenant_id=$1 AND provider_account_id=$2 AND coverage_scope=$3 ORDER BY completed_at DESC,id DESC LIMIT 1`,
-      [tenantId, providerAccountId, coverage.scope]);
-      if (!global && latest && products.length < latest.product_count) throw configError();
-      const corrections = await client.query(`INSERT INTO nukhabapay.catalogue_discovery_coverage_corrections(tenant_id,provider_account_id,scan_id)
-        SELECT tenant_id,provider_account_id,id FROM nukhabapay.catalogue_discovery_scans
-        WHERE tenant_id=$1 AND provider_account_id=$2 AND coverage_scope IS NULL ON CONFLICT DO NOTHING`, [tenantId, providerAccountId]);
-      refreshProgress.legacyCorrections = corrections.rowCount;
-      if (latest?.scan_digest === scanDigest) {
-        if (rehearsal) {
-          await scopeQualification.qualifyPartialFinxplorRollback(client,account,latest.id,coverage,scanDigest);
-          refreshProgress.partialRollbackChecks=1;
-        }
-        await client.query(`INSERT INTO nukhabapay.catalogue_discovery_confirmations(tenant_id,provider_account_id,scan_id,run_id,observed_at)
-          VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,
-        [tenantId,providerAccountId,latest.id,refreshRunId,coverage.observedAt]);
-        if (global) await saveArtwork(client,account,products,coverage.observedAt);
-        phase = 'discovery commit';
-        if ((await client.query(rehearsal ? 'ROLLBACK' : 'COMMIT')).command !== (rehearsal ? 'ROLLBACK' : 'COMMIT')) throw configError();
-        console.log(JSON.stringify({ ...refreshProgress, result: rehearsal ? 'REHEARSED' : 'REPLAYED',
-          ...committedCoverage(), unchanged: products.length, scanDigest, persisted: !rehearsal }));
-        if (global && (!partial || coverage.verificationMismatch)) await checkpoint.finish().catch(()=>undefined);
-        return;
-      }
-    }
-    const inserted = await client.query(`
-      INSERT INTO nukhabapay.catalogue_discoveries
-        (id,tenant_id,provider_account_id,source_id,source_digest,product_name,brand,source_country,
-         currency,category,delivery,denominations,min_amount,max_amount,source_country_label,source_category_label)
-      SELECT id,$1,$2,source_id,source_digest,product_name,brand,source_country,currency,
-        category,delivery,denominations,min_amount,max_amount,source_country_label,source_category_label
-      FROM jsonb_to_recordset($3::jsonb) AS p(id uuid,source_id text,source_digest text,product_name text,
-        brand text,source_country text,currency text,category text,delivery text,denominations jsonb,
-        min_amount text,max_amount text,source_country_label text,source_category_label text)
-      ON CONFLICT (tenant_id,provider_account_id,source_id,source_digest) DO NOTHING
-      RETURNING id`, [tenantId, providerAccountId, JSON.stringify(records)]);
-    const { rows } = await client.query(`
-      SELECT d.id FROM nukhabapay.catalogue_discoveries d
-      JOIN jsonb_to_recordset($3::jsonb) AS p(source_id text,source_digest text)
-        ON (p.source_id,p.source_digest)=(d.source_id,d.source_digest)
-      WHERE d.tenant_id=$1 AND d.provider_account_id=$2`,
-    [tenantId, providerAccountId, JSON.stringify(records.map(({source_id,source_digest}) => ({source_id,source_digest})))]);
-    if (rows.length !== products.length) throw configError();
-    if (coverage) {
-      const scan = randomUUID();
-      await client.query(`INSERT INTO nukhabapay.catalogue_discovery_scans
-        (id,tenant_id,provider_account_id,coverage_scope,page_count,product_count,source_observed_at,scan_digest)
-        VALUES ($3,$1,$2,$4,$5,$6,$7,$8)`, [tenantId, providerAccountId, scan, coverage.scope,
-      coverage.pages, rows.length, coverage.observedAt, scanDigest]);
-      const items = await client.query(`INSERT INTO nukhabapay.catalogue_discovery_scan_items
-        (tenant_id,provider_account_id,scan_id,discovery_id) SELECT $1,$2,$3,id FROM unnest($4::uuid[]) AS ids(id)`,
-      [tenantId, providerAccountId, scan, rows.map(row => row.id)]);
-      if (items.rowCount !== products.length) throw configError();
-      await client.query('SET CONSTRAINTS ALL IMMEDIATE');
-      await client.query(`INSERT INTO nukhabapay.catalogue_discovery_confirmations(tenant_id,provider_account_id,scan_id,run_id,observed_at)
-        VALUES($1,$2,$3,$4,$5)`,[tenantId,providerAccountId,scan,refreshRunId,coverage.observedAt]);
-    }
-    if (global) await saveArtwork(client,account,products,coverage.observedAt);
+    await requireFinxplorCatalogueAccount(client, account, reference);
+    const receipt = await storeFinxplorCatalogue(client, account, products, coverage, {
+      refreshRunId, globalCatalogue:global,
+      ...(rehearsal && {verifyReplay:async (scanId,digest)=>{
+        await scopeQualification.qualifyPartialFinxplorRollback(client,account,scanId,coverage,digest);
+        refreshProgress.partialRollbackChecks=1;
+      }}),
+    });
     phase = 'discovery commit';
     if ((await client.query(rehearsal ? 'ROLLBACK' : 'COMMIT')).command !== (rehearsal ? 'ROLLBACK' : 'COMMIT')) throw configError();
-    console.log(JSON.stringify({ ...(refreshProgress ?? {}), result: rehearsal ? 'REHEARSED' : coverage || inserted.rowCount ? 'IMPORTED' : 'REPLAYED',
-      ...(coverage ? { ...committedCoverage(), scanDigest, persisted: !rehearsal }
-        : { id: rows[0].id, completeness: 'SAMPLE' }), inserted: inserted.rowCount, unchanged: rows.length - inserted.rowCount,
-      products: rows.length, pricing: 'UNVERIFIED', mapping: 'REVIEW_REQUIRED' }));
+    console.log(JSON.stringify({...refreshProgress,...receipt,
+      ...(coverage && {...committedCoverage(),persisted:!rehearsal}), ...(rehearsal && {result:'REHEARSED'}),
+      pricing:'UNVERIFIED',mapping:'REVIEW_REQUIRED'}));
     if (global && (!partial || coverage.verificationMismatch)) await checkpoint.finish().catch(()=>undefined);
   } finally { await client.end().catch(() => undefined); }
 }
 
-main().catch(error => {
+if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) main().catch(error => {
   const code = typeof error?.code === 'string' && /^[0-9A-Z]{5}$/.test(error.code) ? error.code : 'UNAVAILABLE';
   console.error(JSON.stringify({ ...refreshProgress, result: 'STOPPED', phase, code,
     ...(providerStatus !== undefined && { providerStatus }) }));

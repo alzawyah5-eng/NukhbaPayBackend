@@ -76,6 +76,11 @@ export async function createStaffPortal(options:StaffListener & {
   readonly refreshFxRates?: (tenantId:string)=>Promise<FxRefreshResult>;
   readonly syncIpayCatalogue?: (tenantId:string)=>Promise<{products:number;inserted:number;unchanged:number}>;
   readonly syncCatalogue?: (tenantId:string)=>Promise<{products:number;inserted:number;unchanged:number;nextPage?:number;verificationPending?:boolean;verificationMismatch?:boolean;layer1?:{amounts:number;pendingFx:number}|null}>;
+  readonly catalogueJobs?:{
+    readonly kinds:readonly string[];
+    enqueue(tenantId:string,staffId:string,kind:'FINXPLOR'|'IPAY'|'FX_MANUAL'):Promise<string>;
+    read(tenantId:string,id:string):Promise<{status:string;result:unknown}|null>;
+  };
   readonly staffSuspension?: StaffSuspensionPort;
   readonly staffPublication?: StaffPublicationPort;
   readonly platformStaffPilot?: PlatformStaffPilotPort;
@@ -89,6 +94,7 @@ export async function createStaffPortal(options:StaffListener & {
   const workspaceService=options.staffWorkspace;
   const departmentAccess=options.departmentAccess;
   const staging=options.staging;
+  const managerCatalogueRead=options.localCataloguePreview===true || Boolean(staging && options.catalogueJobs);
   if (staging && (environment['NUKHBAPAY_ENVIRONMENT']!=='aws-staging' || environment['NODE_ENV']!=='production' ||
       options.login?.origin!==AWS_STAGING_STAFF_ORIGIN || !options.sessions || !options.staffCatalogue ||
       !departmentAccess || !options.browserAssets || options.windowsStaffStorageReady || options.localCataloguePreview)) throw unavailable();
@@ -252,23 +258,43 @@ export async function createStaffPortal(options:StaffListener & {
           const selected=positions?.find(row=>positionProof(csrfKey,token,row)===sessionCookie(req,departmentCookie));
           send(res,200,JSON.stringify({staffId:profile.staffId,tenantId:profile.tenantId,expiresAtMs:profile.expiresAtMs,
             navigation:positions ? navigation.filter(path=>path==='/overview'||(path==='/catalogue'
-              ? positionAllowsCatalogue(selected,'discoveries',options.localCataloguePreview) : positionAllows(selected,path))):navigation,
+              ? positionAllowsCatalogue(selected,'discoveries',managerCatalogueRead) : positionAllows(selected,path))):navigation,
             ...(workspace && positions && {departmentAccess:{positions:positions.map(({department,role})=>({department,role})),
               selected:selected?{department:selected.department,role:selected.role}:null}}),
             ...(workspace && {csrfToken:csrf(token)}),
             ...(workspace && navigation.includes('/catalogue') && selected?.role==='TENANT_STAFF_MANAGER' && {
-              ...(options.refreshFxRates && {canRefreshFxRates:true}),
-              ...(options.syncIpayCatalogue && {canSyncIpayCatalogue:true}),
+              ...((options.refreshFxRates || options.catalogueJobs?.kinds.includes('FX_MANUAL')) && {canRefreshFxRates:true}),
+              ...((options.syncIpayCatalogue || options.catalogueJobs?.kinds.includes('IPAY')) && {canSyncIpayCatalogue:true}),
             })}));return;
+        }
+        const catalogueJobPath=req.method==='GET' && /^\/staff-api\/catalogue\/jobs\/([a-f0-9-]{36})$/.exec(req.url ?? '');
+        if (catalogueJobPath) {
+          const token=sessionCookie(req), id=catalogueJobPath[1]!;
+          if (!token || !options.login) {send(res,401,'{"error":"Authentication required"}');return;}
+          if (!options.catalogueJobs || !administrationUuid.test(id) || req.headersDistinct['authorization']) {
+            send(res,404,'{"error":"Catalogue job unavailable"}');return;
+          }
+          try {
+            const job=await options.login.readForSession(token,async (_identity,tenantId)=> {
+              if ((await selectedPosition(token))?.role!=='TENANT_STAFF_MANAGER') throw new AdministrationError(403);
+              return options.catalogueJobs!.read(tenantId,id);
+            });
+            send(res,job ? 200 : 404,JSON.stringify(job ?? {error:'Catalogue job unavailable'}));
+          } catch(error) {
+            send(res,error instanceof AdministrationError ? error.status : 503,'{"error":"Catalogue job unavailable"}');
+          }
+          return;
         }
         if(req.method==='POST' && (req.url==='/staff-api/catalogue/sync' || req.url==='/staff-api/catalogue/refresh-rates' ||
             req.url==='/staff-api/catalogue/sync-ipay')) {
           const refreshFx = req.url==='/staff-api/catalogue/refresh-rates';
           const syncIpay = req.url==='/staff-api/catalogue/sync-ipay';
           const sync = syncIpay ? options.syncIpayCatalogue : options.syncCatalogue;
+          const kind = refreshFx ? 'FX_MANUAL' : syncIpay ? 'IPAY' : 'FINXPLOR';
+          const queued = options.catalogueJobs?.kinds.includes(kind) === true;
           const token=sessionCookie(req), proof=req.headersDistinct['x-csrf-token'];
           if(!token){send(res,401,'{"error":"Authentication required"}');return;}
-          if(!(refreshFx ? options.refreshFxRates : sync) || !options.login || !options.staffCatalogue ||
+          if((!queued && !(refreshFx ? options.refreshFxRates : sync)) || !options.login || !options.staffCatalogue ||
              req.headersDistinct['origin']?.length!==1 || req.headers.origin!==origin ||
              proof?.length!==1 || !tokenPattern.test(proof[0]!) ||
              !timingSafeEqual(Buffer.from(proof[0]!),Buffer.from(csrf(token))) ||
@@ -279,18 +305,19 @@ export async function createStaffPortal(options:StaffListener & {
             if((await selectedPosition(token))?.role!=='TENANT_STAFF_MANAGER') {
               send(res,403,'{"error":"Request denied"}');return;
             }
-            req.socket.setTimeout(refreshFx ? 425_000 : syncIpay ? 45_000 : 785_000);
-            const result=await options.login.readForSession(token,async(identity,tenantId,_staffId,revalidate)=>{
+            if (!queued) req.socket.setTimeout(refreshFx ? 425_000 : syncIpay ? 45_000 : 785_000);
+            const result=await options.login.readForSession(token,async(identity,tenantId,staffId,revalidate)=>{
               await options.staffCatalogue!.read(identity,tenantId,'discovery-providers',{limit:'1'});
-              if ((refreshFx || syncIpay) && (!await revalidate() || (await selectedPosition(token))?.role!=='TENANT_STAFF_MANAGER')) {
+              if (!await revalidate() || (await selectedPosition(token))?.role!=='TENANT_STAFF_MANAGER') {
                 throw new AdministrationError(403);
               }
+              if (queued) return {jobId:await options.catalogueJobs!.enqueue(tenantId,staffId,kind)};
               if (refreshFx) return options.refreshFxRates!(tenantId);
               return {...await sync!(tenantId),persisted:true};
             });
-            send(res,200,JSON.stringify(result));
+            send(res,queued ? 202 : 200,JSON.stringify(result));
           } catch (error) {
-            if ((refreshFx || syncIpay) && error instanceof AdministrationError && error.status===403) {
+            if (error instanceof AdministrationError && error.status===403) {
               send(res,403,'{"error":"Request denied"}');
             } else send(res,503,JSON.stringify({error:refreshFx ? 'Exchange-rate refresh could not be confirmed.' :
               'Sync could not be completed. Existing saved products are retained.'}));
@@ -354,7 +381,7 @@ export async function createStaffPortal(options:StaffListener & {
             query[name]=value;
           }
           try {
-            if (departmentAccess && !positionAllowsCatalogue(await selectedPosition(token), view, options.localCataloguePreview)) {
+            if (departmentAccess && !positionAllowsCatalogue(await selectedPosition(token), view, managerCatalogueRead)) {
               send(res,403,'{"error":"Catalogue unavailable"}');return;
             }
             const mayReadAcquisition = (position: Awaited<ReturnType<typeof selectedPosition>>) =>
@@ -378,7 +405,7 @@ export async function createStaffPortal(options:StaffListener & {
               return { data, acquisitions: summaries, prices };
             });
             const positionAfterRead=departmentAccess ? await selectedPosition(token) : undefined;
-            if (departmentAccess && !positionAllowsCatalogue(positionAfterRead, view, options.localCataloguePreview)) {
+            if (departmentAccess && !positionAllowsCatalogue(positionAfterRead, view, managerCatalogueRead)) {
               send(res,403,'{"error":"Catalogue unavailable"}');return;
             }
             if (prices !== undefined) {
@@ -401,8 +428,13 @@ export async function createStaffPortal(options:StaffListener & {
             }
             const pricePreviewUnavailable=view==='discovery-providers' && !options.finxplorLayer1Prices && options.localCataloguePreview &&
               positionAfterRead?.role==='TENANT_STAFF_MANAGER';
-            send(res,200,JSON.stringify(pricePreviewUnavailable
-              ? {...data,pricingPreviewAvailable:false,normalizationStatus:AED_NORMALIZATION_UNAVAILABLE} : data));
+            const canSyncFinxplorCatalogue=view==='discovery-providers' &&
+              (options.syncCatalogue || options.catalogueJobs?.kinds.includes('FINXPLOR')) &&
+              positionAfterRead?.role==='TENANT_STAFF_MANAGER';
+            send(res,200,JSON.stringify({...data,
+              ...(pricePreviewUnavailable && {pricingPreviewAvailable:false,normalizationStatus:AED_NORMALIZATION_UNAVAILABLE}),
+              ...(canSyncFinxplorCatalogue && {canSyncFinxplorCatalogue:true}),
+            }));
           } catch (error) {
             send(res,error instanceof AdministrationError ? error.status : 403,'{"error":"Catalogue unavailable"}');
           }

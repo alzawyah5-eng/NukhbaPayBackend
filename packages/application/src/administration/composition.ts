@@ -24,13 +24,14 @@ export function createStaffAdministration(deps: {
   readonly isolatedWorkspaceTenant?: string;
   readonly isolatedCataloguePreview?: IsolatedStaffReadScope;
   readonly stagingCatalogueTenant?: string;
+  readonly stagingCatalogueManagerSync?: boolean;
   readonly configuredDiscoveryProviders?: readonly string[];
   readonly now: () => Date;
 }) {
   const { repository, auditWriter, readers, now } = deps;
   const authority = createAdministrationAuthority(repository, now);
   const catalogueScope = deps.stagingCatalogueTenant
-    ? { stagingTenantId: deps.stagingCatalogueTenant } : deps.isolatedCataloguePreview;
+    ? { stagingTenantId: deps.stagingCatalogueTenant,allowManagerSync:deps.stagingCatalogueManagerSync===true } : deps.isolatedCataloguePreview;
   const actors = new TrustedStaffActorBoundary({
     repository, auditWriter, now,
     ...(readers.requests && { requests: readers.requests }),

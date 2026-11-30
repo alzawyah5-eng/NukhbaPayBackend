@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from 'react';
+import { CatalogueOperationPending, readCatalogueOperation } from '../catalogue-operation.js';
 import { Building2, ChevronDown, Globe, Layers, MapPin, type LucideIcon } from 'lucide-react';
 import { Button, EmptyState, Notice, Pagination, Panel } from '../components/UI';
 import { CataloguePricePreview } from './CataloguePricePreview';
@@ -68,6 +69,7 @@ interface CataloguePageState {
   count:number;
   hasConfiguredServices?:boolean;
   pricingPreviewAvailable?:boolean;
+  canSyncFinxplorCatalogue?:boolean;
   normalizationUnavailable?:boolean;
   cataloguePartial?:boolean;
 }
@@ -127,6 +129,7 @@ function useCatalogue(view: View, enabled: boolean, filters: Readonly<Record<str
             ...('pricingPreviewAvailable' in data&&data.pricingPreviewAvailable===true&&{pricingPreviewAvailable:true}),
             ...('catalogueCoverage' in data && data.catalogueCoverage==='PARTIAL' && {cataloguePartial:true}),
             ...('normalizationStatus' in data&&data.normalizationStatus==='AED_NORMALIZATION_UNAVAILABLE'&&{normalizationUnavailable:true}),
+            ...('canSyncFinxplorCatalogue' in data && data.canSyncFinxplorCatalogue===true && {canSyncFinxplorCatalogue:true}),
             ...(hasConfiguredServices===false&&{hasConfiguredServices})});
         }
       } catch {
@@ -331,7 +334,12 @@ export function CataloguePage({csrfToken,fxRevision=0,canSyncIpayCatalogue=false
     try {
       const response=await fetch(provider==='ipay'?'/staff-api/catalogue/sync-ipay':'/staff-api/catalogue/sync',{method:'POST',credentials:'same-origin',
         headers:{'x-csrf-token':csrfToken??''}});
-      const result=await response.json();
+      if(response.status===401 || response.status===403) {
+        setSyncMessage(response.status===401 ? 'Sign in again to sync products.' :
+          'Manual sync is unavailable with your current catalogue access.');
+        return;
+      }
+      const result=await readCatalogueOperation(response);
       if(!response.ok || result.persisted!==true)throw new Error();
       const catalogue = `Saved ${result.products} products to PostgreSQL (${result.inserted} new, ${result.unchanged} unchanged).`;
       const layer1 = result.layer1===null ? ' Layer 1 refresh is pending.' : result.layer1
@@ -345,7 +353,11 @@ export function CataloguePage({csrfToken,fxRevision=0,canSyncIpayCatalogue=false
         : '';
       setSyncMessage(catalogue+layer1+progress);
       discoveryProviders.restart();discoveries.restart();
-    } catch {setSyncMessage('Sync failed. Existing saved products are retained. Check the server sync receipt.');}
+    } catch(error) {
+      setSyncMessage(error instanceof CatalogueOperationPending
+        ? 'The sync was queued. Check the catalogue again after the job finishes.'
+        : 'Sync failed. Saved products remain available.');
+    }
     finally {setSyncing(null);}
   }
   const [country,setCountry] = useState('');
@@ -387,10 +399,13 @@ export function CataloguePage({csrfToken,fxRevision=0,canSyncIpayCatalogue=false
         {discoveryProvider==='IPAY' ? canSyncIpayCatalogue &&
           <Button type="button" disabled={Boolean(syncing)||!csrfToken} onClick={()=>void syncCatalogue('ipay')}>
             {syncing==='ipay'?'Syncing…':'Sync iPay products'}
-          </Button> : <Button type="button" disabled={Boolean(syncing)||!csrfToken} onClick={()=>void syncCatalogue('finxplor')}>
+          </Button> : discoveryProvider==='FINXPLOR' && discoveryProviders.canSyncFinxplorCatalogue &&
+          <Button type="button" disabled={Boolean(syncing)||!csrfToken} onClick={()=>void syncCatalogue('finxplor')}>
             {syncing==='finxplor'?'Syncing…':'Sync all Finxplor products'}
           </Button>}
-        <p role="status" aria-live="polite">{syncMessage}</p>
+        <p role="status" aria-live="polite">{syncMessage ||
+          (discoveryProvider==='FINXPLOR' && discoveryProviders.kind==='ready' && !discoveryProviders.canSyncFinxplorCatalogue
+            ? 'Manual Finxplor sync is unavailable in this workspace. You can browse saved products below.' : '')}</p>
       </div>
       <div className="catalogue-discovery-filters catalogue-filters">
         <SelectCatalogue label="Provider" icon={Building2} value={discoveryProvider} disabled={discoveryProviders.kind!=='ready'||!discoveryProviders.rows.length}

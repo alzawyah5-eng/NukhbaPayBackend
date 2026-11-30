@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { CatalogueOperationPending, readCatalogueOperation } from './catalogue-operation.js';
 import { Link, NavLink, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowRight, BarChart3, BookOpen, Building2, ClipboardCheck, History, LayoutGrid, LockKeyhole, Menu,
   MonitorSmartphone, RefreshCw, Settings, ShieldCheck, UserPlus, Users, X } from 'lucide-react';
@@ -120,8 +121,7 @@ export function PlatformApp({management=false}:{management?:boolean}={}) {
         method:'POST', credentials:'same-origin', cache:'no-store',
         headers:{'x-csrf-token':session.csrfToken},
       });
-      if (!response.ok) throw new Error();
-      const result = await response.json();
+      const result = await readCatalogueOperation(response);
       if (result?.status==='not-configured') {
         setFxNotice({tone:'warning',message:'Exchange-rate refresh is unavailable until the Currency API key is configured.'});
       } else if (result?.status==='already-running') {
@@ -134,8 +134,10 @@ export function PlatformApp({management=false}:{management?:boolean}={}) {
           ? {tone:'warning', message:`${counts} Currency API quotes were unavailable for ${result.failedCurrencies} currencies.`}
           : {tone:'success',message:counts});
       } else throw new Error();
-    } catch {
-      setFxNotice({tone:'warning',message:'Exchange-rate refresh could not be confirmed. Please retry.'});
+    } catch(error) {
+      setFxNotice(error instanceof CatalogueOperationPending
+        ? {tone:'info',message:'The exchange-rate refresh was queued. Check the catalogue again after the job finishes.'}
+        : {tone:'warning',message:'Exchange-rate refresh could not be confirmed. Please retry.'});
     } finally {
       setFxRefreshing(false);
     }
