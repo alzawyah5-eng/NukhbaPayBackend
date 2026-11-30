@@ -18,7 +18,8 @@ const server = createServer((request, response) => { void (async()=>{
     response.writeHead(403).end();
     return;
   }
-  const path = request.url === '/kiosk/' ? '/kiosk' : request.url;
+  const pathname = new URL(request.url ?? '/', 'https://staging.nukhbapay.com').pathname;
+  const path = pathname === '/kiosk/' ? '/kiosk' : pathname;
   if (customerIdentityPoc && await customerIdentityPoc.handle(request,response)) return;
   const asset = (request.method === 'GET' || request.method === 'HEAD') && path ? assets.get(path) : undefined;
   if (!asset) {

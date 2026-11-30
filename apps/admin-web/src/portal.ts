@@ -667,10 +667,11 @@ export async function createStaffPortal(options:StaffListener & {
           return;
         }
         if(req.method==='GET' && options.browserAssets && req.url){
-          const kioskEntry=['/kiosk/','/kiosk?transfer=1','/kiosk?transfer=verification-failed'].includes(req.url) ? '/kiosk' : req.url;
+          const kioskPath=new URL(req.url,origin).pathname;
+          const kioskEntry=kioskPath==='/kiosk/'?'/kiosk':kioskPath;
           const kiosk=options.kioskAssets?.get(kioskEntry);
           if(kiosk){
-            res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+            res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
             send(res,200,kiosk.body,kiosk.type);
             return;
           }

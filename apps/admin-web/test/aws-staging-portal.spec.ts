@@ -25,9 +25,11 @@ test('AWS staging serves management and kiosk through HTTPS forwarding and provi
     browserAssets:new Map([['/index.html',{body:Buffer.from('<html><head></head><body>staff fixture</body></html>'),type:'text/html'}]]),
     kioskAssets:new Map([['/kiosk',{body:Buffer.from('kiosk fixture'),type:'text/html'}]]),
   });
+  const responsePolicies=new Map<string,string>();
   const call=(path:string,headers:Record<string,string>={})=>new Promise<{status:number;body:string}>((resolve,rejectRequest)=>{
     const req=request({hostname:'127.0.0.1',port,path,headers},res=>{
       let body='';
+      responsePolicies.set(path,String(res.headers['content-security-policy'] ?? ''));
       res.setEncoding('utf8');
       res.on('data',text=>body+=text);
       res.on('end',()=>resolve({status:res.statusCode!,body}));
@@ -46,6 +48,10 @@ test('AWS staging serves management and kiosk through HTTPS forwarding and provi
     assert.equal(management.status,200);
     assert.match(management.body,/staff fixture/);
     assert.deepEqual(await call('/kiosk',forwarded),{status:200,body:'kiosk fixture'});
+    assert.match(responsePolicies.get('/kiosk') ?? '',/connect-src 'self'/);
+    assert.deepEqual(await call('/kiosk?preview=1&screen=mt_start',forwarded),{status:200,body:'kiosk fixture'});
+    assert.deepEqual(await call('/kiosk/?preview=1&screen=mt_pass_signup',forwarded),{status:200,body:'kiosk fixture'});
+    assert.deepEqual(await call('/kiosk?transfer=1',forwarded),{status:200,body:'kiosk fixture'});
     assert.equal((await call('/staff-api/catalogue/discoveries',forwarded)).status,401);
     assert.deepEqual(await call('/kiosk-api/remittance/config',forwarded),{status:200,body:'{"available":false}'});
     assert.equal((await call('/kiosk-api/remittance/verify?state=invalid&code=invalid',forwarded)).status,503);
